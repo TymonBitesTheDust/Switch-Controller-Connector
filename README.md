@@ -4,7 +4,7 @@
 [![Downloads](https://img.shields.io/github/downloads/TymonBitesTheDust/Switch-Controller-Connector/total)](https://github.com/TymonBitesTheDust/Switch-Controller-Connector/releases)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6)
 
-A small Windows app that connects Nintendo Switch controllers (Pro Controller and Joy-Con) to your PC over Bluetooth, including ones Windows has paired before and won't reconnect.
+A small Windows app that connects Nintendo Switch controllers (Pro Controller and Joy-Con) to your PC over Bluetooth, including ones Windows has paired before and won't reconnect. It also shows each connected controller's battery and warns you when one is running low.
 
 ![Switch Controller Connector](docs/screenshot.png)
 
@@ -38,6 +38,16 @@ Once you sync a controller with a Switch, the controller forgets its pairing wit
 
 The controller's lights keep cycling after it connects. That's normal on a PC.
 
+## Battery
+
+While a controller is connected, its battery is shown in the **Status** column (for example *Connected · battery ~64%*), in the message under the buttons, and when you hover over the app's icon in the notification area (next to the clock).
+
+When a controller drops below about **10%**, Windows shows a notification so you can charge it before it switches off. You get one warning each time it runs down; it re-arms once the controller has been charged.
+
+- The percentage is an estimate worked out from the battery voltage (the controller itself only reports *full / medium / low / very low*), so read it as "about".
+- While it's charging, it shows *charging* instead of a percentage, because the voltage reads high while plugged in.
+- The app needs to be running to warn you; minimised is fine. Windows holds back notifications while Do Not Disturb is on, and by default during full-screen games.
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -45,6 +55,8 @@ The controller's lights keep cycling after it connects. That's normal on a PC.
 | Controller doesn't appear | Hold SYNC until the lights *run*, not just blink. Move closer to the PC and check Bluetooth is on. |
 | "Couldn't pair… no answer from the controller" | It left pairing mode. Hold SYNC again and click Connect. |
 | "Couldn't remove the old pairing" | Remove it in **Settings → Bluetooth & devices**, then click Connect. |
+| No battery shown | It appears a few seconds after the controller connects. If another tool has taken exclusive control of the controller (for example HidHide), the app can't read it. |
+| No low-battery notification | Check that notifications for the app aren't turned off in **Settings → System → Notifications**, and that Do Not Disturb is off. |
 
 The log at the bottom of the window shows each step if you need more detail.
 

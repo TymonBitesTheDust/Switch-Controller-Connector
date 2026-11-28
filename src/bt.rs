@@ -82,6 +82,9 @@ pub enum Event {
     Radio(RadioInfo),
     /// `Some(reason)` when Bluetooth scanning couldn't start, `None` once it runs.
     ScanError(Option<String>),
+    /// Battery of a connected controller, keyed by `joycon::address_key` of its Bluetooth address.
+    /// `None` once it can't be read any more (e.g. it disconnected).
+    Battery { mac: String, battery: Option<crate::joycon::Battery> },
 }
 
 pub enum Cmd {
@@ -105,7 +108,7 @@ impl Tx {
     pub fn new(tx: Sender<Event>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         Tx { tx, wake }
     }
-    fn send(&self, e: Event) {
+    pub fn send(&self, e: Event) {
         if self.tx.send(e).is_ok() {
             (self.wake)();
         }

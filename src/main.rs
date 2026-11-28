@@ -1,6 +1,8 @@
 #![windows_subsystem = "windows"]
 
+mod battery;
 mod bt;
+mod joycon;
 mod names;
 
 use std::cell::{Cell, RefCell};
@@ -11,6 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bt::{Cmd, DeviceRow, Event, RadioInfo};
+use joycon::{Battery, LowAlert};
 use names::Names;
 use native_windows_gui as nwg;
 use nwg::{CheckBoxState, Event as E};
@@ -23,6 +26,9 @@ const BG: [u8; 3] = [255, 255, 255];
 
 #[derive(Default)]
 struct Ui {
+    /// Notification-area icon, needed to show the low-battery notification. Declared first so it's
+    /// dropped (removed from the notification area) before the window it belongs to.
+    tray: nwg::TrayNotification,
     window: nwg::Window,
     embed: nwg::EmbedResource,
     icon: nwg::Icon,
@@ -64,11 +70,31 @@ struct State {
     names: Names,
     /// Device whose nickname is currently loaded into the nickname box.
     nick_for: Option<String>,
+    /// Latest battery reading per connected controller, keyed by `joycon::address_key`.
+    battery: HashMap<String, Battery>,
+    /// Low-battery notification state per controller (kept across reconnects).
+    alerts: HashMap<String, LowAlert>,
 }
 
 impl State {
     fn nickname(&self, r: &DeviceRow) -> Option<String> {
         self.names.get(&r.address).map(|n| n.nickname.clone())
+    }
+
+    /// Nickname if there is one, otherwise the controller's own name.
+    fn short_name(&self, r: &DeviceRow) -> String {
+        self.nickname(r).unwrap_or_else(|| r.name.clone())
+    }
+
+    fn battery_of(&self, r: &DeviceRow) -> Option<&Battery> {
+        if !r.connected || r.address.is_empty() {
+            return None;
+        }
+        self.battery.get(&joycon::address_key(&r.address))
+    }
+
+    fn row_for_mac(&self, mac: &str) -> Option<&DeviceRow> {
+        self.all.values().find(|r| !r.address.is_empty() && joycon::address_key(&r.address) == mac)
     }
 
     /// "Red Joy-Con  ·  Joy-Con (L)" when nicknamed, otherwise the device's own name.
@@ -111,12 +137,17 @@ fn now_hms() -> String {
     format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond)
 }
 
-fn row_status(r: &DeviceRow, busy: bool) -> String {
+fn row_status(r: &DeviceRow, busy: bool, battery: Option<&Battery>) -> String {
     if busy {
         return "Working…".into();
     }
     if r.connected {
-        "Connected".into()
+        match battery {
+            Some(b) if b.charging => "Connected  ·  charging".into(),
+            Some(b) if b.is_low() => format!("Connected  ·  battery {} – charge soon", b.short()),
+            Some(b) => format!("Connected  ·  battery {}", b.short()),
+            None => "Connected".into(),
+        }
     } else if r.paired {
         "Saved, not connected – will re-pair".into()
     } else if r.is_switch {
@@ -346,6 +377,12 @@ fn build_ui(ui: &mut Ui) -> Result<(), nwg::NwgError> {
         .build(&mut ui.log)?;
 
     nwg::Notice::builder().parent(p).build(&mut ui.notice)?;
+    // Not fatal: without it the app works, it just can't show the low-battery notification.
+    let _ = nwg::TrayNotification::builder()
+        .parent(p)
+        .icon(Some(&ui.icon))
+        .tip(Some("Switch Controller Connector"))
+        .build(&mut ui.tray);
     #[allow(deprecated)]
     nwg::Timer::builder().parent(p).interval(2000).stopped(false).build(&mut ui.timer)?;
     Ok(())
@@ -360,6 +397,12 @@ impl App {
                 nwg::stop_thread_dispatch();
             }
             E::OnNotice if handle == ui.notice.handle => self.drain(),
+            // Clicking the tray icon or the low-battery notification brings the window back.
+            E::OnMousePress(nwg::MousePressEvent::MousePressLeftUp) | E::OnTrayNotificationUserClose
+                if handle == ui.tray.handle =>
+            {
+                self.bring_to_front()
+            }
             E::OnTimerTick => self.refresh_controls(),
             E::OnButtonClick => {
                 if handle == ui.connect.handle {
@@ -461,6 +504,10 @@ impl App {
                         st.scan_error = e;
                     }
                 }
+                Event::Battery { mac, battery } => {
+                    self.on_battery(mac, battery);
+                    dirty = true;
+                }
                 Event::Radio(r) => {
                     if let Ok(mut st) = self.st.try_borrow_mut() {
                         st.radio = r;
@@ -481,9 +528,70 @@ impl App {
         }
         if dirty {
             self.rebuild_list();
+            self.update_tray_tip();
             self.try_auto_connect();
         }
         self.refresh_controls();
+    }
+
+    fn on_battery(&self, mac: String, battery: Option<Battery>) {
+        let (first, alert, name) = {
+            let Ok(mut st) = self.st.try_borrow_mut() else { return };
+            let name = st.row_for_mac(&mac).map(|r| st.short_name(r)).unwrap_or_else(|| "A controller".into());
+            let Some(b) = battery else {
+                st.battery.remove(&mac);
+                return;
+            };
+            let first = st.battery.insert(mac.clone(), b).is_none();
+            let alert = st.alerts.entry(mac).or_default().update(&b);
+            (first, alert, name)
+        };
+        let b = battery.unwrap_or(Battery { level: None, charging: false, percent: None });
+        if first {
+            self.log(&format!("{name} battery: {}.", b.short()));
+        }
+        if alert {
+            let text = match b.percent {
+                Some(p) => format!("{name} is down to about {p}% battery. Charge it soon so it doesn't switch off mid-game."),
+                None => format!("{name}'s battery is very low. Charge it soon so it doesn't switch off mid-game."),
+            };
+            self.log(&format!("Low battery: {name} ({}).", b.short()));
+            self.set_status(&text, true);
+            if !self.ui.tray.handle.blank() {
+                self.ui.tray.show(&text, Some("Controller battery low"), Some(nwg::TrayNotificationFlags::WARNING_ICON), None);
+            }
+        }
+    }
+
+    /// Hovering the tray icon shows each connected controller's battery.
+    fn update_tray_tip(&self) {
+        if self.ui.tray.handle.blank() {
+            return;
+        }
+        let tip = {
+            let Ok(st) = self.st.try_borrow() else { return };
+            let mut lines: Vec<String> = st
+                .all
+                .values()
+                .filter_map(|r| st.battery_of(r).map(|b| format!("{}: {}", st.short_name(r), b.short())))
+                .collect();
+            lines.sort();
+            lines.insert(0, "Switch Controller Connector".into());
+            lines.join("\n")
+        };
+        self.ui.tray.set_tip(&tip);
+    }
+
+    fn bring_to_front(&self) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+        self.ui.window.set_visible(true);
+        self.ui.window.restore();
+        if let Some(h) = self.ui.window.handle.hwnd() {
+            unsafe {
+                let _ = SetForegroundWindow(HWND(h as *mut core::ffi::c_void));
+            }
+        }
     }
 
     fn selected_id(&self) -> Option<String> {
@@ -496,7 +604,7 @@ impl App {
         let selected = self.selected_id();
         let show_all = self.ui.show_all.check_state() == CheckBoxState::Checked;
 
-        let rows: Vec<(DeviceRow, bool, String)> = {
+        let rows: Vec<(DeviceRow, String, String)> = {
             let Ok(mut st) = self.st.try_borrow_mut() else { return };
             let mut rows: Vec<(DeviceRow, String)> = st
                 .all
@@ -510,7 +618,8 @@ impl App {
             rows.into_iter()
                 .map(|(r, label)| {
                     let b = busy.as_deref() == Some(r.id.as_str());
-                    (r, b, label)
+                    let status = row_status(&r, b, st.battery_of(&r));
+                    (r, label, status)
                 })
                 .collect()
         };
@@ -519,8 +628,8 @@ impl App {
         let list = &self.ui.list;
         list.set_redraw(false);
         list.clear();
-        for (i, (r, busy, label)) in rows.iter().enumerate() {
-            list.insert_items_row(Some(i as i32), &[label.clone(), row_status(r, *busy), r.address.clone()]);
+        for (i, (r, label, status)) in rows.iter().enumerate() {
+            list.insert_items_row(Some(i as i32), &[label.clone(), status.clone(), r.address.clone()]);
         }
         // Keep the selection; otherwise pre-select the best controller so one click is enough.
         let target = selected
@@ -634,7 +743,10 @@ impl App {
             let sw = || st.all.values().filter(|r| r.is_switch);
             let mut connected: Vec<String> = sw()
                 .filter(|r| r.connected)
-                .map(|r| st.nickname(r).unwrap_or_else(|| r.name.clone()))
+                .map(|r| match st.battery_of(r) {
+                    Some(b) => format!("{} ({})", st.short_name(r), b.short()),
+                    None => st.short_name(r),
+                })
                 .collect();
             connected.sort();
             (
@@ -773,12 +885,15 @@ fn main() {
 
     let (etx, erx) = mpsc::channel::<Event>();
     let sender = ui.notice.sender();
+    let tx = bt::Tx::new(etx, Arc::new(move || sender.notice()));
     #[cfg(not(feature = "demo"))]
-    let cmd = bt::spawn(bt::Tx::new(etx, Arc::new(move || sender.notice())));
-    // Demo build (for screenshots): sample rows only, no Bluetooth worker.
+    let cmd = {
+        battery::spawn(tx.clone());
+        bt::spawn(tx)
+    };
+    // Demo build (for screenshots): sample rows only, no Bluetooth or battery worker.
     #[cfg(feature = "demo")]
     let cmd = {
-        let _ = (etx, sender);
         let (c, r) = mpsc::channel::<Cmd>();
         std::mem::forget(r);
         c
@@ -797,6 +912,8 @@ fn main() {
             log: Vec::new(),
             names: Names::load(),
             nick_for: None,
+            battery: HashMap::new(),
+            alerts: HashMap::new(),
         }),
         rx: erx,
         cmd,
@@ -821,6 +938,13 @@ fn main() {
             let _ = st.names.set("7C:BB:8A:AA:01:02", "Red Joy-Con", "Joy-Con (L)");
             st.scan_error = None;
         }
+        // Sample battery reading; set SCC_DEMO_BATTERY=8 to try the low-battery notification.
+        let percent = std::env::var("SCC_DEMO_BATTERY").ok().and_then(|v| v.parse().ok()).unwrap_or(64);
+        let level = if percent < 10 { joycon::Level::Critical } else { joycon::Level::Medium };
+        tx.send(Event::Battery {
+            mac: joycon::address_key("7C:BB:8A:AA:01:03"),
+            battery: Some(Battery { level: Some(level), charging: false, percent: Some(percent) }),
+        });
         app.rebuild_list();
     }
     app.refresh_controls();
