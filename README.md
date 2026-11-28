@@ -73,7 +73,7 @@ The exe is created at `target/x86_64-pc-windows-gnu/release/switch-connector.exe
 
 ## Publishing a new release
 
-1. Update the version in `Cargo.toml` and in `res/app.rc` (`FILEVERSION`, `PRODUCTVERSION` and the version strings).
+1. Update the version in `Cargo.toml` and in `res/app.rc` (`FILEVERSION`, `PRODUCTVERSION` and the version strings). The app shows the version from `Cargo.toml` in its title bar, and the build warns if `res/app.rc` doesn't match.
 2. Build the exe (see above) and rename it to **`SwitchControllerConnector.exe`**.
 3. On GitHub, go to **Releases → Draft a new release**, create a tag such as `v1.1.0`, write what changed, attach the exe, and click **Publish release**.
 

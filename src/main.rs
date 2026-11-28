@@ -23,6 +23,8 @@ const H: i32 = 600;
 /// Content width (16 px margins).
 const CW: i32 = W - 32;
 const BG: [u8; 3] = [255, 255, 255];
+/// From `version` in Cargo.toml, so the app always shows the version it was built as.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Default)]
 struct Ui {
@@ -38,6 +40,7 @@ struct Ui {
     font_button: nwg::Font,
     font_log: nwg::Font,
     title: nwg::Label,
+    version: nwg::Label,
     step1: nwg::Label,
     step2: nwg::Label,
     list: nwg::ListView,
@@ -228,7 +231,7 @@ fn build_ui(ui: &mut Ui) -> Result<(), nwg::NwgError> {
     nwg::Window::builder()
         .size((W, H))
         .center(true)
-        .title("Switch Controller Connector")
+        .title(&format!("Switch Controller Connector v{VERSION}"))
         .icon(Some(&ui.icon))
         .flags(nwg::WindowFlags::WINDOW)
         .build(&mut ui.window)?;
@@ -241,8 +244,18 @@ fn build_ui(ui: &mut Ui) -> Result<(), nwg::NwgError> {
         .text("Switch Controller Connector")
         .font(Some(&ui.font_title))
         .position((16, 10))
-        .size((CW, 36))
+        .size((CW - 100, 36))
         .build(&mut ui.title)?;
+
+    nwg::Label::builder()
+        .parent(p)
+        .background_color(Some(BG))
+        .text(&format!("v{VERSION}"))
+        .font(Some(&ui.font_body))
+        .h_align(nwg::HTextAlign::Right)
+        .position((16 + CW - 100, 10))
+        .size((100, 36))
+        .build(&mut ui.version)?;
 
     nwg::Label::builder()
         .parent(p)
@@ -381,7 +394,7 @@ fn build_ui(ui: &mut Ui) -> Result<(), nwg::NwgError> {
     let _ = nwg::TrayNotification::builder()
         .parent(p)
         .icon(Some(&ui.icon))
-        .tip(Some("Switch Controller Connector"))
+        .tip(Some(&format!("Switch Controller Connector v{VERSION}")))
         .build(&mut ui.tray);
     #[allow(deprecated)]
     nwg::Timer::builder().parent(p).interval(2000).stopped(false).build(&mut ui.timer)?;
@@ -576,7 +589,7 @@ impl App {
                 .filter_map(|r| st.battery_of(r).map(|b| format!("{}: {}", st.short_name(r), b.short())))
                 .collect();
             lines.sort();
-            lines.insert(0, "Switch Controller Connector".into());
+            lines.insert(0, format!("Switch Controller Connector v{VERSION}"));
             lines.join("\n")
         };
         self.ui.tray.set_tip(&tip);
